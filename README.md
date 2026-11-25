@@ -39,12 +39,16 @@ zeromq_client/
 opcua_server/
   server.py                # NorthboundServer: 노드 생성, 값·품질 갱신, _Forwarder 상태 노드
   values.py                # 형식 변환, 샘플 type → OPC UA 형식, 에러 코드 → StatusCode
+  reverse_hello.py         # ReverseHello 바이너리 코덱
+  reverse_connect.py       # 현장 → 중앙 Reverse Connect dial-out + 재시도
+  reverse_client.py        # 로컬/중앙 검증용 reverse listen Client
 mqtt_publisher/
   publisher.py             # MqttPublisher: 브로커 connect / publish / close (기본 구성)
   topics.py                # {root}/{kind}/{device_key}/{name} 조립
 tester/
   fake_collector.py        # collector-plc 와 같은 와이어로 DATA/HEALTH PUB
   opcua_reader.py          # 북향 주소 공간 값·품질 출력
+  opcua_reverse_listener.py # Reverse Connect 로컬 검증 listener
 admin/
   server.py                # 같은 프로세스의 관리 페이지 (상태, .env 저장, 재시작)
   page.html                # 화면
@@ -88,13 +92,82 @@ collector가 여러 개(포트가 다름)라면 `ZMQ_SUB_ENDPOINTS`에 쉼표로
 | `ZMQ_COLLECTOR_KINDS` | `plc` | 구독할 collector 종류. 비우면 `collector.*` 전체 |
 | `ZMQ_DEVICE_KEYS` | (빈 값) | 특정 `device_key`만 받을 때 |
 | `NORTHBOUND_MODE` | (필수) | `opcua` 또는 `mqtt`. 비어 있으면 로그 후 종료 |
-| `OPCUA_ENDPOINT` | `opc.tcp://0.0.0.0:4840/edge/` | `opcua` 모드의 북향 서버 주소 |
+| `OPCUA_ENDPOINT` | `opc.tcp://0.0.0.0:4840/edge/` | `opcua` 모드의 북향 서버 주소 (LAN/개발 dial-in) |
 | `OPCUA_NAMESPACE_URI` | `urn:middleware:edge:forwarder:tags` | 상위 시스템은 이 URI로 네임스페이스 번호를 찾습니다 |
 | `OPCUA_AUTO_CREATE_NODES` | `true` | tag map에 없는 샘플도 자동 노출 |
 | `OPCUA_UPDATE_PERIOD_MS` | `0` | 북향 노드 값 반영 주기. collector가 더 자주 보내도 이 간격으로만 갱신 (0 = 수신 즉시) |
+| `OPCUA_REVERSE_CONNECT_ENABLED` | `false` | 중앙 고정 URL 로 Reverse Connect dial-out (북향 운영 경로) |
+| `OPCUA_REVERSE_CONNECT_URL` | (빈 값) | 예: `opc.tcp://<CENTRAL_FIXED_IP>:4841` |
 | `SOURCE_STALE_MS` | `10000` | 이 시간 동안 DATA가 없으면 해당 수집원 태그를 Uncertain 처리 (0 = 끔) |
 
 전체 목록은 `.env.example`을 참고합니다.
+
+### OPC UA Reverse Connect (북향 운영 경로)
+
+현장 유동 IP에서도 **중앙 고정 IP(+포트)만**으로 실시간 OPC UA 세션을 유지한다. Tailscale/VPN 없이 현장 → 중앙 outbound TCP 만 연다.
+
+**운영 결정:** 북향 실시간 경로는 Reverse Connect **1트랙**이다. `OPCUA_ENDPOINT` normal dial-in(중앙→현장)은 LAN/개발 점검용으로만 유지하고, 운영에서 현장 IP로 dial-out 하지 않는다.
+
+#### 동작 순서
+
+1. 중앙(또는 로컬 검증 listener)이 `OPCUA_REVERSE_CONNECT_URL` 포트에서 listen
+2. 현장 forwarder 가 그 주소로 TCP 를 **먼저** 연결한 뒤 `ReverseHello` 전송
+3. 이후 SecureChannel / Session / Subscription 은 기존 OPC UA Client/Server 와 동일
+4. 끊기면 `OPCUA_REVERSE_CONNECT_RETRY_INTERVAL_S` 간격으로 재시도 (`MAX_RETRY=0` 이면 무한)
+
+#### 설정
+
+| 변수 | 기본값 | 설명 |
+| --- | --- | --- |
+| `OPCUA_REVERSE_CONNECT_ENABLED` | `false` | reverse dial-out 켜기 |
+| `OPCUA_REVERSE_CONNECT_URL` | (빈 값) | 중앙 고정 주소. 예: `opc.tcp://<CENTRAL_FIXED_IP>:4841` |
+| `OPCUA_REVERSE_CONNECT_ENDPOINT_URL` | (빈 값) | ReverseHello 안 EndpointUrl. 비우면 `OPCUA_ENDPOINT` 의 `0.0.0.0` → `127.0.0.1` |
+| `OPCUA_REVERSE_CONNECT_RETRY_INTERVAL_S` | `5` | 실패/끊김 후 재시도 간격(초) |
+| `OPCUA_REVERSE_CONNECT_MAX_RETRY` | `0` | 최대 재시도. `0` = 무한 |
+| `OPCUA_REVERSE_CONNECT_TIMEOUT_S` | `10` | 중앙 TCP connect 타임아웃(초) |
+
+방화벽: **현장 → 중앙 PORT outbound** 만 열면 된다. 현장 4840 inbound 는 운영 reverse 경로에 필요 없다.
+
+`.env` 예:
+
+```bash
+NORTHBOUND_MODE=opcua
+OPCUA_ENDPOINT=opc.tcp://0.0.0.0:4840/edge/
+OPCUA_REVERSE_CONNECT_ENABLED=true
+OPCUA_REVERSE_CONNECT_URL=opc.tcp://<CENTRAL_FIXED_IP>:4841
+OPCUA_REVERSE_CONNECT_RETRY_INTERVAL_S=5
+OPCUA_REVERSE_CONNECT_MAX_RETRY=0
+```
+
+#### 로컬 검증
+
+중앙 AAS reverse listen 이 아직 없을 때, 이 레포 listener 로 현장 dial-out 을 확인한다.
+
+```bash
+# 터미널 1 — 중앙 역할 listener
+python tester/opcua_reverse_listener.py --listen-port 4841
+
+# 터미널 2 — .env 에 reverse 를 켠 뒤 forwarder
+# OPCUA_REVERSE_CONNECT_ENABLED=true
+# OPCUA_REVERSE_CONNECT_URL=opc.tcp://127.0.0.1:4841
+python main.py
+```
+
+성공 시 listener 가 Session 을 열고 Objects 아래 샘플 노드를 browse/read 한다.
+
+단위 테스트:
+
+```bash
+python -m unittest tests.test_reverse_connect -v
+```
+
+실패 로그 (`LOG_LEVEL=INFO`): `OPC UA reverse connect 실패` / `ReverseHello 전송` / `reverse connect 끊김`.
+
+#### 구현·한계
+
+- 사용 스택은 `asyncua` 서버다. **asyncua 공식 Reverse Connect API 는 아직 없다** (upstream PR 미머지).
+- 본 레포는 OPC UA Part 6 ReverseHello 규격에 맞춰 `opcua_server/reverse_connect.py` 에서 dial-out 을 최소 구현하고, 연결 후 세션 처리는 asyncua `OPCUAProtocol` 에 맡긴다.
+- 중앙 `camtic-aas-backend-viewer` reverse listen 은 **별도 구현**이 필요하다. 현장만으로는 로컬 listener 검증까지 가능하다.
 
 ### 북향 모드
 

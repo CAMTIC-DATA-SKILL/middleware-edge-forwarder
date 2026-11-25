@@ -104,6 +104,18 @@ def _load_app_from_env() -> AppSettings:
             auto_create_nodes=_env_bool("OPCUA_AUTO_CREATE_NODES", True),
             auto_root=_env_str("OPCUA_AUTO_ROOT", "Collectors"),
             update_period_ms=max(0, _env_int("OPCUA_UPDATE_PERIOD_MS", 0)),
+            reverse_connect_enabled=_env_bool("OPCUA_REVERSE_CONNECT_ENABLED", False),
+            reverse_connect_url=_env_str("OPCUA_REVERSE_CONNECT_URL", ""),
+            reverse_connect_endpoint_url=_env_str(
+                "OPCUA_REVERSE_CONNECT_ENDPOINT_URL", ""
+            ),
+            reverse_connect_retry_interval_s=max(
+                0.5, float(_env_str("OPCUA_REVERSE_CONNECT_RETRY_INTERVAL_S", "5"))
+            ),
+            reverse_connect_max_retry=_env_int("OPCUA_REVERSE_CONNECT_MAX_RETRY", 0),
+            reverse_connect_timeout_s=max(
+                1.0, float(_env_str("OPCUA_REVERSE_CONNECT_TIMEOUT_S", "10"))
+            ),
         ),
         mqtt=MqttPublisherSettings(
             host=_env_str("MQTT_BROKER_HOST", "127.0.0.1"),

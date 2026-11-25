@@ -63,6 +63,15 @@ class OpcUaServerSettings(BaseModel):
     auto_root: str = "Collectors"
     # 북향 노드 값 반영 주기. collector 수신이 더 빨라도 이 간격으로만 갱신 (0 = 수신 즉시)
     update_period_ms: int = Field(default=0, ge=0)
+    # 북향 운영 경로: 현장이 중앙 고정 URL 로 Reverse Connect dial-out (LAN normal listen 과 병행)
+    reverse_connect_enabled: bool = False
+    reverse_connect_url: str = ""
+    # ReverseHello 안의 EndpointUrl. 비우면 OPCUA_ENDPOINT 의 0.0.0.0 을 127.0.0.1 로 치환
+    reverse_connect_endpoint_url: str = ""
+    reverse_connect_retry_interval_s: float = Field(default=5.0, ge=0.5)
+    # 0 이하면 무한 재시도
+    reverse_connect_max_retry: int = 0
+    reverse_connect_timeout_s: float = Field(default=10.0, ge=1.0)
 
 
 class MqttPublisherSettings(BaseModel):

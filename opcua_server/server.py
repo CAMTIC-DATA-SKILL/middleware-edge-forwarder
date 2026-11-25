@@ -11,6 +11,7 @@ from asyncua import Node, Server, ua
 
 from model.app_model import OpcUaServerSettings
 from model.tag_model import IDENTIFICATION_BROWSE_NAME, RESERVED_ROOT
+from opcua_server.reverse_connect import ReverseConnectSupervisor, is_reverse_url
 from opcua_server.values import coerce_array, coerce_value
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,7 @@ class NorthboundServer:
         self._mismatch_logged: set[str] = set()
         self._status: dict[str, ua.NodeId] = {}
         self._sources_root: Node | None = None
+        self._reverse: ReverseConnectSupervisor | None = None
 
     @property
     def is_running(self) -> bool:
@@ -104,7 +106,9 @@ class NorthboundServer:
         try:
             await self._build_status_nodes()
             await server.start()
+            self._start_reverse_connect(server)
         except BaseException:
+            await self._stop_reverse_connect()
             self._server = None
             raise
         logger.info("북향 OPC UA 서버 시작: %s (namespace=%s)", cfg.endpoint, cfg.namespace_uri)
@@ -113,6 +117,7 @@ class NorthboundServer:
         if self._server is None:
             return
         try:
+            await self._stop_reverse_connect()
             await self._server.stop()
         finally:
             self._server = None
@@ -121,6 +126,32 @@ class NorthboundServer:
             self._last_values.clear()
             self._status.clear()
             logger.info("북향 OPC UA 서버 종료: %s", self._cfg.endpoint)
+
+    def _start_reverse_connect(self, server: Server) -> None:
+        cfg = self._cfg
+        if not cfg.reverse_connect_enabled:
+            return
+        if not is_reverse_url(cfg.reverse_connect_url):
+            logger.error(
+                "OPCUA_REVERSE_CONNECT_ENABLED=true 이지만 URL 이 비었거나 opc.tcp 가 아닙니다: %r",
+                cfg.reverse_connect_url,
+            )
+            return
+        self._reverse = ReverseConnectSupervisor(
+            server,
+            cfg.reverse_connect_url,
+            server_uri=cfg.application_uri,
+            endpoint_url=cfg.reverse_connect_endpoint_url or None,
+            retry_interval_s=cfg.reverse_connect_retry_interval_s,
+            max_retry=cfg.reverse_connect_max_retry,
+            connect_timeout_s=cfg.reverse_connect_timeout_s,
+        )
+        self._reverse.start()
+
+    async def _stop_reverse_connect(self) -> None:
+        if self._reverse is not None:
+            await self._reverse.stop()
+            self._reverse = None
 
     async def add_tag(self, spec: TagNodeSpec) -> bool:
         """이미 있는 tag_id 면 False."""
