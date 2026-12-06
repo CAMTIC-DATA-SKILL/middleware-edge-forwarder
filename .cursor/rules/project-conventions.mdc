@@ -8,14 +8,14 @@ alwaysApply: true
 ## Layout
 - 진입: `main.py` → `utils.logging_setup` → `forwarder.run` (asyncio). 관리 페이지는 같은 루프의 `admin/server.py`
 - 설정: `.env` + `tag_map.json` → `config.settings`. 관리 페이지는 `.env` 일부만 저장하고, 적용은 프로세스 재시작
-- 패키지: `zeromq_client/` (collector SUB), `opcua_server/` (북향 OPC UA), `mqtt_publisher/` (북향 MQTT), `model/` (DTO·설정·에러코드), `admin/` (상태 페이지), `client/errors.py`, `utils/`
+- 패키지: `zeromq_client/` (collector SUB), `opcua_server/` (북향 OPC UA), `mqtt_publisher/` (북향 MQTT), `command_bridge/` (외부 MQTT 명령 → cmd_w), `model/` (DTO·설정·에러코드), `admin/` (상태 페이지), `client/errors.py`, `utils/`
 - 흐름: IPC → `IpcMessage` → `Forwarder.handle` → `NORTHBOUND_MODE` 에 따라 OPC UA 또는 MQTT
 - `NORTHBOUND_MODE=opcua|mqtt`. 한 번에 하나만 연다. MQTT 토픽은 `mqtt_publisher.topics` 만 조립한다
 - IPC 방식은 미확정. 새 IPC는 `IpcMessage`를 돌려주는 `recv()`만 구현하고 `forwarder.py`·`opcua_server/`는 건드리지 않는다
 
 ## Protocol
 - 와이어는 collector-plc와 동일: `ProtocolHeaderDTO` + body (`MsgDataDTO`, `MsgHealthDTO`)
-- 이 프로세스는 수신 전용. cmd_r/cmd_w 송신 금지 (embedded_ingest 담당), ack는 버린다
+- 기본은 수신 전용. 예외는 `command_bridge/` 한 곳뿐: `COMMAND_ENABLE=true` 일 때 command map(`command_map.json`)에 적힌 남향 MQTT 토픽의 명령을 `cmd_w` 로 보내고(토픽을 코드에 박지 않는다, MQTT 접속은 client_id·계정 없는 익명) collector `ack` 를 응답으로 돌려준다. `cmd_r` 송신 금지, `COMMAND_ENABLE=false` 면 ack 는 버린다
 - 결과 코드는 `model.error_model.ClientErrorCode` (collector 레포와 같은 값 유지)
 
 ## No `__init__.py`

@@ -1,0 +1,24 @@
+{
+  "resp_topic": "edge/test/resp",
+  "commands": [
+    {
+      "id": "test-d2200",
+      "topic": "edge/test/cmd/d2200",
+      "kind": "plc",
+      "device_key": "plc-modbus-tcp-1",
+      "addr": "D2200",
+      "min": 0,
+      "max": 1,
+      "timeout_ms": 3000
+    },
+    {
+      "id": "test-d2201",
+      "topic": "edge/test/cmd/d2201",
+      "resp_topic": "edge/test/resp/d2201",
+      "kind": "plc",
+      "device_key": "plc-modbus-tcp-1",
+      "addr": "D2201",
+      "enabled": false
+    }
+  ]
+}

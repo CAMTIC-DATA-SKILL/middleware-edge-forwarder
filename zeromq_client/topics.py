@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from model.protocol_model import MsgTypeEnum
 
 FORWARD_MSG_TYPES: tuple[MsgTypeEnum, ...] = (MsgTypeEnum.DATA, MsgTypeEnum.HEALTH)
+# 송신(PUB): collector 는 접두사 middleware.gateway.cmd_ 로 cmd_r / cmd_w 를 함께 구독한다
+CMD_W_TOPIC = "middleware.gateway.cmd_w"
 
 
 @dataclass(frozen=True)
@@ -48,22 +50,24 @@ def sub_topics_for(
     root: str = "collector",
     kinds: list[str] | None = None,
     device_keys: list[str] | None = None,
+    include_ack: bool = False,
 ) -> list[str]:
     """
     SUB 구독 prefix.
     - kinds 없음 → collector. (전체)
     - device_keys 없음 → collector.{kind}. (ack 는 수신 후 버림)
-    - 둘 다 있음 → collector.{kind}.{device_key}.{data|health}
+    - 둘 다 있음 → collector.{kind}.{device_key}.{data|health}  (include_ack 면 ack 도)
     """
     if not kinds:
         return [root + "."]
     if not device_keys:
         return [join_topic(root, k) + "." for k in kinds]
+    msg_types = FORWARD_MSG_TYPES + ((MsgTypeEnum.ACK,) if include_ack else ())
     return [
         collector_topic(d, mt, root=root, kind=k)
         for k in kinds
         for d in device_keys
-        for mt in FORWARD_MSG_TYPES
+        for mt in msg_types
     ]
 
 

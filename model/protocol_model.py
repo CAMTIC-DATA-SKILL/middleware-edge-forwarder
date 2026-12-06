@@ -1,6 +1,6 @@
-"""collector → 미들웨어 프로토콜 DTO (collector-plc 와이어와 동일, 수신 전용 부분만).
+"""collector ↔ 미들웨어 프로토콜 DTO (collector-plc 와이어와 동일).
 
-cmd_r / cmd_w / ack 는 이 프로세스가 다루지 않으므로 두지 않는다.
+수신: data / health / ack. 송신: cmd_w (command_bridge 만 사용). cmd_r 은 다루지 않는다.
 샘플 type/value 는 collector 종류(plc, robot …)마다 달라 문자열·넓은 유니온으로 받는다.
 """
 
@@ -88,3 +88,36 @@ class MsgDataDTO(BaseModel):
     @classmethod
     def _alias(cls, data: object) -> object:
         return _alias_device_address(data)
+
+
+class MsgCmdWEnum(StrEnum):
+    CONTROL_COMMAND = "CONTROL_COMMAND"
+
+
+class MsgWriteItemDTO(BaseModel):
+    addr: str
+    value: int
+    error: Optional[str] = None
+
+
+class MsgCmdWDTO(BaseModel):
+    """미들웨어 → collector 쓰기 요청."""
+
+    device_key: str
+    action: MsgCmdWEnum = MsgCmdWEnum.CONTROL_COMMAND
+    command: List[MsgWriteItemDTO]
+    # collector 가 수신 시각 기준으로 계산하는 허용 소요 시간(ms)
+    timeout_ms: int
+
+
+class MsgAckDTO(BaseModel):
+    """collector → 미들웨어 명령 응답. status 는 ok / rejected / error."""
+
+    ref_msg_id: UUID
+    device_key: str
+    action: str
+    status: str
+    code: str = "S-0000"
+    reason: Optional[str] = None
+    applied_ms: Optional[int] = None
+    results: Optional[List[MsgWriteItemDTO]] = None

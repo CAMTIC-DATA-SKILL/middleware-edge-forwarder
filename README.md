@@ -17,7 +17,7 @@ flowchart LR
 ```
 
 - collector는 PUB 소켓을 **bind**, forwarder는 SUB로 **connect** 합니다. ZeroMQ PUB은 여러 SUB에 동시에 전달하므로 `embedded_ingest`와 나란히 붙을 수 있고, collector 쪽 설정은 바꾸지 않아도 됩니다.
-- forwarder는 `data`, `health`만 사용합니다. `ack`는 수신 후 버리고, `cmd_r`/`cmd_w`는 보내지 않습니다 (명령 경로는 `embedded_ingest` 담당).
+- forwarder는 기본적으로 `data`, `health`만 사용합니다. `ack`는 수신 후 버리고 `cmd_r`은 보내지 않습니다. `COMMAND_ENABLE=true` 이면 아래 [외부 MQTT 명령](#외부-mqtt-명령-plc-1워드-쓰기) 용도로만 `cmd_w`를 보내고 `ack`를 받습니다.
 
 ## 구성
 
@@ -32,10 +32,14 @@ model/
   protocol_model.py        # ProtocolHeaderDTO, MsgDataDTO, MsgHealthDTO (수신 전용)
   ipc_model.py             # IpcMessage: 전송 방식과 무관한 수신 단위
   tag_model.py             # tag map 스키마
+  command_model.py         # command map 스키마 (남향 MQTT 토픽 → 쓸 번지)
 zeromq_client/
   base_client.py           # asyncio 소켓 수명주기
   sub_client.py            # [topic, json] multipart → IpcMessage
   topics.py                # 토픽 조립·해석
+  pub_client.py            # cmd_w 송신용 PUB (command_bridge 전용)
+command_bridge/
+  bridge.py                # COMMAND_ENABLE=true: command map 토픽 구독 → cmd_w, ack → 응답 토픽
 opcua_server/
   server.py                # NorthboundServer: 노드 생성, 값·품질 갱신, _Forwarder 상태 노드
   values.py                # 형식 변환, 샘플 type → OPC UA 형식, 에러 코드 → StatusCode
@@ -47,6 +51,7 @@ mqtt_publisher/
   topics.py                # {root}/{kind}/{device_key}/{name} 조립
 tester/
   fake_collector.py        # collector-plc 와 같은 와이어로 DATA/HEALTH PUB
+  mqtt_cmd.py              # command map 행에 값을 publish 하고 응답을 기다림
   opcua_reader.py          # 북향 주소 공간 값·품질 출력
   opcua_reverse_listener.py # Reverse Connect 로컬 검증 listener
 admin/
@@ -56,6 +61,7 @@ utils/
   logging_setup.py         # 콘솔 로깅
   message_log.py           # IPC 수신 메시지 요약(콘솔) + 전문(일별 파일)
 tag_map.example.json       # tag map 예시 (tag_map.json 으로 복사)
+command_map.example.json   # command map 예시 (command_map.json 으로 복사)
 systemd/, service_add.sh   # 서비스 등록
 ```
 
@@ -86,6 +92,26 @@ python main.py
 | DATA/HEALTH 전달 | `ZMQ_PUB_ENDPOINT=tcp://127.0.0.1:5556` + `ZMQ_PUB_BIND=true` | `ZMQ_SUB_ENDPOINTS=tcp://127.0.0.1:5556` + `ZMQ_SUB_BIND=false` |
 
 collector가 여러 개(포트가 다름)라면 `ZMQ_SUB_ENDPOINTS`에 쉼표로 모두 적습니다. SUB 소켓 하나가 전부에 connect 합니다.
+
+#### 수집기 종류 구독: `ZMQ_COLLECTOR_KINDS`
+
+토픽은 `{ZMQ_TOPIC_ROOT}.{kind}.{device_key}.{msg_type}` 형식입니다. 예: `collector.robot.amr-reeman-1.data`
+
+- `ZMQ_COLLECTOR_KINDS`는 토픽의 두 번째 조각(`kind`)과 글자 그대로 맞는 값만 받습니다. 쉼표로 여러 개를 적습니다(공백은 무시됩니다).
+  ```env
+  ZMQ_COLLECTOR_KINDS=robot,plc,amr
+  ```
+- 포워더는 이 값으로 ZMQ 구독 접두사(`collector.robot.`, `collector.amr.` …)를 만듭니다. 목록에 없는 `kind`의 메시지는 ZMQ 단계에서 버려지고 로그에도 남지 않습니다. 수집기가 정상 전송 중이어도 미들웨어에서는 "받은 것이 없다"로 보이는 가장 흔한 원인입니다.
+- 값을 비우면 `collector.*` 전체를 구독합니다. 값을 적지 않으면 기본값 `plc`만 구독합니다.
+- 장비 단위로 좁히려면 `ZMQ_DEVICE_KEYS`를 함께 씁니다. 이 경우 `collector.{kind}.{device_key}.{data|health}`만 구독합니다.
+- 값을 바꾼 뒤에는 포워더를 재시작해야 합니다.
+
+확인 순서:
+
+1. 수집기가 실제로 보내는 토픽의 `kind`를 확인합니다(수집기 로그 또는 설정).
+2. 그 `kind`가 `ZMQ_COLLECTOR_KINDS`에 있는지 봅니다. 없으면 추가하고 재시작합니다.
+3. 포워더 로그에 `ipc:DATA collector.{kind}.{device_key}`가 보이면 구독은 통과한 것입니다.
+4. 값이 OPC UA 태그 매핑 노드로 가지 않는다면 `tag map`의 `collectors[].kind`가 수집기 토픽의 `kind`와 같은지 확인합니다. 포워더는 `(kind, device_key, addr)`로 매핑을 찾기 때문에 셋 중 하나라도 다르면 매핑되지 않고 자동 노드로만 올라갑니다.
 
 | 변수 | 기본값 | 설명 |
 | --- | --- | --- |
@@ -194,6 +220,91 @@ tag map 에 같은 소스가 있으면 첫 변환(scale/offset)을 적용한 값
 | `MQTT_TOPIC_ROOT` | `edge` | 토픽 접두사 |
 | `MQTT_QOS` | `0` | `0`, `1`, `2` |
 | `MQTT_TLS` | `false` | `true` 이면 시스템 CA. 포트는 보통 `8883` |
+
+### 외부 MQTT 명령 (PLC 1워드 쓰기)
+
+`COMMAND_ENABLE=true` 로 켜면 **command map**(`command_map.json`)에 적힌 남향 토픽을 구독해 collector 에 `cmd_w` 를 보내고, collector `ack` 를 표가 정한 응답 토픽으로 돌려줍니다. 토픽·번지는 코드에 없고 이 표에서만 관리합니다. 북향 모드(`opcua`/`mqtt`)와 무관하게 동작합니다.
+
+```mermaid
+flowchart LR
+    X[외부] -- "표의 topic 에 값 publish" --> B[command_bridge]
+    B -- "ZeroMQ PUB middleware.gateway.cmd_w" --> C[collector-plc<br>write_allow 검사 후 PLC 쓰기]
+    C -- "ZeroMQ PUB collector.plc.{device_key}.ack" --> F[forwarder SUB]
+    F --> B
+    B -- "표의 resp_topic" --> X
+```
+
+MQTT 접속은 **익명**입니다. `client_id` 와 `MQTT_USERNAME`/`MQTT_PASSWORD` 를 쓰지 않고(브로커가 ID 를 부여, clean session), 브로커 주소·TLS 만 `MQTT_*` 를 따릅니다. 브로커가 익명 접속을 허용해야 하며, 접근 제어는 네트워크·브로커 설정에서 합니다.
+
+#### command map (`command_map.json`)
+
+`COMMAND_MAP_FILE` 로 경로를 정합니다. `command_map.example.json` 을 복사해 씁니다.
+
+```json
+{
+  "resp_topic": "edge/test/resp",
+  "commands": [
+    {
+      "id": "test-d2200",
+      "topic": "edge/test/cmd/d2200",
+      "kind": "plc",
+      "device_key": "plc-modbus-tcp-1",
+      "addr": "D2200",
+      "min": 0,
+      "max": 1,
+      "timeout_ms": 3000
+    }
+  ]
+}
+```
+
+| 필드 | 설명 |
+|------|------|
+| `id` | 행 이름 (응답에 실림, 중복 불가) |
+| `topic` | 구독할 남향 토픽. 와일드카드 불가, 정확히 일치. 행끼리 중복 불가 |
+| `resp_topic` | 결과 토픽. 생략하면 파일 최상위 `resp_topic`. 어떤 `topic` 과도 같을 수 없다 |
+| `kind`, `device_key` | 쓸 collector. `.` 불가. `kind` 는 `ZMQ_COLLECTOR_KINDS` 에 있어야 ACK 를 받는다 |
+| `addr` | 쓸 번지. 단일 워드만 (`D2200`). 비트·구간 불가 |
+| `min`, `max` | (선택) 값 허용 범위. collector `write_allow` 와 별개로 미들웨어에서도 거부 |
+| `timeout_ms` | (선택) collector 에 보낼 허용 소요. 생략 시 `COMMAND_TIMEOUT_MS` |
+| `enabled` | (선택) `false` 면 구독하지 않는다 |
+
+표를 바꾼 뒤에는 재시작합니다. 잘못된 표는 기동 시 오류로 알려 줍니다 (`COMMAND_ENABLE=false` 면 파일을 읽지 않는다).
+
+#### 명령·응답
+
+대상은 **토픽이 고릅니다**. payload 에는 값만 싣습니다 (정수만 보내도 됨). `addr`/`device_key`/`kind` 를 payload 에 넣으면 거부합니다.
+
+```text
+토픽 edge/test/cmd/d2200   payload {"request_id": "abc-1", "value": 1}   또는   1
+```
+
+`request_id` 는 생략하면 자동 생성합니다. 응답은 표의 `resp_topic` 으로 갑니다.
+
+```json
+{"id": "test-d2200", "request_id": "abc-1", "status": "ok", "code": "S-0000", "reason": null, "results": [{"addr": "D2200", "value": 1, "error": null}]}
+```
+
+| status | 의미 |
+|--------|------|
+| `ok` | collector 가 PLC 에 썼다 |
+| `rejected` | 요청 결함. 미들웨어 형식·범위 오류(`E-4101`) 또는 collector 거부(`E-4106` 허용 번지 밖, `E-4103` 모르는 device 등) |
+| `error` | 처리 중 실패 (PLC 미연결 `E-1001` 등) |
+| `timeout` | `COMMAND_ACK_WAIT_S` 안에 ACK 없음. **쓰기 반영 여부 불명** → 이후 DATA 값으로 확인 |
+
+동작 규칙:
+- 허용 번지 판단은 collector 의 `plc_setting.json` `write_allow` 가 합니다. 미들웨어는 형식과 표의 `min`/`max` 만 봅니다.
+- 같은 `request_id` 는 행마다 한 번만 보냅니다. 처리 중 재수신은 무시, 끝난 뒤 재수신은 이전 응답을 다시 발행합니다.
+- **retain 된 명령은 무시**합니다 (재접속 때 옛 명령이 재실행되는 것을 막기 위해). 구독은 clean session 입니다.
+- 명령 PUB 은 미들웨어가 bind 합니다 (`COMMAND_ZMQ_PUB_ENDPOINTS`, 기본 `tcp://0.0.0.0:5555`). collector 의 `ZMQ_SUB_ENDPOINT` 와 맞춥니다. 같은 PUB 에 붙은 다른 collector 의 거부 ACK 는 `kind`/`device_key` 가 달라 무시합니다.
+- 브로커가 내려가 있어도 forwarder 는 계속 돌고 paho 가 재접속합니다. 표가 비었거나 PUB bind 에 실패하면 브리지만 끕니다.
+- `middleware.gateway.cmd_w` (ZeroMQ) 는 collector 와 맞춘 프로토콜 상수라 표에 두지 않습니다.
+
+확인:
+
+```bash
+python tester/mqtt_cmd.py test-d2200 1
+```
 
 ### 수신 메시지 로그
 

@@ -1,0 +1,27 @@
+{
+  "resp_topic": "CAMTIC-SEONGJANG-TESTBED-EXUUID/AiServer/ObjectDetection/HumanDetectionData/HumanStateResp",
+  "commands": [
+    {
+      "id": "wingwing-server-signal-001",
+      "topic": "CAMTIC-SEONGJANG-TESTBED-EXUUID/AiServer/ObjectDetection/HumanDetectionData/HumanState",
+      "kind": "plc",
+      "device_key": "plc-modbus-tcp-1",
+      "addr": "D2150",
+      "min": 0,
+      "max": 1,
+      "timeout_ms": 3000,
+      "enable": true
+    },
+    {
+      "id": "wingwing-server-signal-002",
+      "topic": "CAMTIC-SEONGJANG-TESTBED-EXUUID/Doosan_M1509_AAS_Template_v0.3/Doosan_M1509/RobotOperationalState/DischargeComplated",
+      "kind": "plc",
+      "device_key": "plc-modbus-tcp-1",
+      "addr": "D2151",
+      "min": 0,
+      "max": 1,
+      "timeout_ms": 3000,
+      "enable": true
+    }
+  ]
+}

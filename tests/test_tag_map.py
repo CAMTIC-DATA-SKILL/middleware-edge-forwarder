@@ -244,7 +244,7 @@ class CollectorHeaderTest(unittest.TestCase):
     def test_live_tag_map_validates(self) -> None:
         tag_map = TagMapFile.model_validate_json(LIVE.read_text(encoding="utf-8"))
         by_id = {tag.tag_id: tag for tag in tag_map.tags}
-        self.assertEqual(len(tag_map.tags), 143)
+        self.assertEqual(len(tag_map.tags), 237)
         self.assertEqual(
             by_id["jp1.value_0"].node_id,
             "ns=1;s=Hyundai_HH7_AAS_Template_v0.3/HH7/RobotKinematicState/JointPosition/J1",
@@ -282,6 +282,20 @@ class CollectorHeaderTest(unittest.TestCase):
             by_id["dr0001.j1_position"].node_id,
             "ns=1;s=Igus_DLE_DR_0001_AAS_Template_v0.1/Igus_DLE_DR_0001/RobotKinematicState/JointPosition/J1",
         )
+        self.assertEqual(by_id["dr0001.j1_position"].source.addr, "152")
+        self.assertEqual(by_id["dr0001.j1_speed"].source.addr, "184")
+        self.assertEqual(
+            by_id["dr0001.j1_torque"].node_id,
+            "ns=1;s=Igus_DLE_DR_0001_AAS_Template_v0.1/Igus_DLE_DR_0001/RobotKinematicState/JointTorque/J1",
+        )
+        self.assertEqual(by_id["dr0001.j1_torque"].source.addr, "216")
+        self.assertEqual(
+            by_id["D2100"].node_id,
+            "ns=1;s=PLC_AAS_Template_v0.4_1_/PLC_AAS/Robot01_Doosan/Permission/GripPermission",
+        )
+        self.assertEqual(by_id["D2210"].target.path, "AMR/InputAMR")
+        self.assertEqual(by_id["D2400"].target.name, "SuctionOn")
+        self.assertEqual(by_id["D2400"].target.data_type, "Boolean")
 
 
 if __name__ == "__main__":

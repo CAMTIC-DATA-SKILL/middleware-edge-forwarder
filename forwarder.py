@@ -20,6 +20,7 @@ from asyncua import ua
 from pydantic import ValidationError
 
 from client.errors import ClientError
+from command_bridge.bridge import CommandBridge
 from model.app_model import NorthboundMode, Settings
 from model.ipc_model import IpcMessage, collector_ref, source_id
 from model.protocol_model import MsgDataDTO, MsgHealthDTO, MsgSampleDTO, MsgSocketDTO, MsgTypeEnum
@@ -89,9 +90,12 @@ class Forwarder:
                 root=app.zmq.topic_root,
                 kinds=app.zmq.collector_kinds,
                 device_keys=app.zmq.device_keys,
+                include_ack=app.command.enable,
             ),
             topic_root=app.zmq.topic_root,
         )
+        # 외부 MQTT 명령 → cmd_w. 꺼져 있으면 만들지 않는다
+        self.command: CommandBridge | None = CommandBridge(settings) if app.command.enable else None
         if self._mqtt_mode:
             # 테스트가 스파이 서버를 넘겨도 호출하지 않는다. 운영에서는 None
             self.server = server
@@ -163,6 +167,11 @@ class Forwarder:
                     asyncio.create_task(self._recv_loop(), name="ipc-recv"),
                     asyncio.create_task(self._watch_loop(), name="source-watch"),
                 ]
+                if self.command is not None:
+                    if self.command.start():
+                        tasks.append(asyncio.create_task(self.command.run(), name="command-bridge"))
+                    else:
+                        self.command = None
                 if self._update_period_ms > 0:
                     tasks.append(asyncio.create_task(self._flush_loop(), name="northbound-flush"))
                     logger.info("북향 값 반영 주기 %dms", self._update_period_ms)
@@ -185,6 +194,8 @@ class Forwarder:
                 except Exception:
                     logger.exception("관리 페이지 종료 실패")
             self.ipc.close()
+            if self.command is not None:
+                self.command.close()
             self.message_log.close()
             if self._mqtt_mode:
                 await asyncio.to_thread(self._mqtt().close)
@@ -193,7 +204,7 @@ class Forwarder:
         return restart
 
     async def handle(self, msg: IpcMessage) -> None:
-        """메시지 1건 처리. ack / cmd 는 무시한다."""
+        """메시지 1건 처리. ack 는 명령 브리지가 있을 때만 넘기고, cmd 는 무시한다."""
         self.messages_received += 1
         self.message_log.record(msg)
         try:
@@ -201,6 +212,8 @@ class Forwarder:
                 await self._on_data(msg)
             elif msg.header.msg_type is MsgTypeEnum.HEALTH:
                 await self._on_health(msg)
+            elif msg.header.msg_type is MsgTypeEnum.ACK and self.command is not None:
+                self.command.on_ack(msg)
         except ValidationError as e:
             self.messages_invalid += 1
             logger.warning("[%s] %s body 파싱 실패: %s", msg.topic, msg.header.msg_type.value, e)

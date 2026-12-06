@@ -7,6 +7,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from model.command_model import CommandEntry
 from model.tag_model import CollectorHeader, TagSettings
 
 
@@ -92,6 +93,25 @@ class MqttPublisherSettings(BaseModel):
     connect_timeout_s: int = Field(default=5, ge=1)
 
 
+class CommandSettings(BaseModel):
+    """외부 MQTT 명령 → collector cmd_w 변환 (command_bridge). 기본 꺼짐.
+
+    남향 토픽·응답 토픽·쓸 번지는 command map 파일에서 정한다 (Settings.commands).
+    브로커 주소와 TLS 는 MQTT_* 를 쓰되 client_id·계정은 쓰지 않는다 (익명, 브로커가 ID 부여).
+    """
+
+    enable: bool = False
+    # 명령 구독 QoS
+    qos: int = Field(default=1, ge=0, le=2)
+    # collector SUB 가 connect 하는 주소. 미들웨어가 PUB 으로 bind 한다
+    pub_endpoints: list[str] = Field(default_factory=lambda: ["tcp://0.0.0.0:5555"])
+    pub_bind: bool = True
+    # collector 로 보낼 허용 소요(ms). 표의 행에 timeout_ms 가 없을 때
+    timeout_ms: int = Field(default=3000, ge=1)
+    # ACK 를 기다리는 최대 시간(초). 넘기면 timeout 으로 응답
+    ack_wait_s: float = Field(default=5.0, gt=0)
+
+
 class AdminSettings(BaseModel):
     """같은 프로세스에서 여는 관리 페이지. 수집원 상태를 읽기만 한다."""
 
@@ -125,6 +145,7 @@ class AppSettings(BaseModel):
     zmq: ZmqSettings = Field(default_factory=ZmqSettings)
     opcua: OpcUaServerSettings = Field(default_factory=OpcUaServerSettings)
     mqtt: MqttPublisherSettings = Field(default_factory=MqttPublisherSettings)
+    command: CommandSettings = Field(default_factory=CommandSettings)
     ipc_log: IpcLogSettings = Field(default_factory=IpcLogSettings)
     admin: AdminSettings = Field(default_factory=AdminSettings)
 
@@ -135,3 +156,6 @@ class Settings(BaseModel):
     tag_map_file: Path | None = None
     tags: list[TagSettings] = Field(default_factory=list)
     collectors: list[CollectorHeader] = Field(default_factory=list)
+    # COMMAND_ENABLE=true 일 때 command map 에서 읽은 남향 명령 표
+    command_map_file: Path | None = None
+    commands: list[CommandEntry] = Field(default_factory=list)

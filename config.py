@@ -24,6 +24,7 @@ from pydantic import ValidationError
 from model.app_model import (
     AdminSettings,
     AppSettings,
+    CommandSettings,
     EmptySettingError,
     IpcLogSettings,
     MqttPublisherSettings,
@@ -32,6 +33,7 @@ from model.app_model import (
     ZmqSettings,
     parse_northbound_mode,
 )
+from model.command_model import CommandEntry, CommandMapFile
 from model.tag_model import TagMapFile
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -76,6 +78,17 @@ def _load_tag_map(path: Path) -> TagMapFile:
         return TagMapFile.model_validate(data)
     except ValidationError as e:
         raise ValueError(f"tag map 검증 실패: {path}: {e}") from e
+
+
+def _load_command_map(path: Path) -> list[CommandEntry]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"command map JSON 파싱 실패: {path}: {e}") from e
+    try:
+        return CommandMapFile.model_validate(data).commands
+    except ValidationError as e:
+        raise ValueError(f"command map 검증 실패: {path}: {e}") from e
 
 
 def _load_app_from_env() -> AppSettings:
@@ -130,6 +143,14 @@ def _load_app_from_env() -> AppSettings:
             tls=_env_bool("MQTT_TLS", False),
             connect_timeout_s=_env_int("MQTT_CONNECT_TIMEOUT_S", 5),
         ),
+        command=CommandSettings(
+            enable=_env_bool("COMMAND_ENABLE", False),
+            qos=_env_int("COMMAND_MQTT_QOS", 1),
+            pub_endpoints=_env_list("COMMAND_ZMQ_PUB_ENDPOINTS", "tcp://0.0.0.0:5555"),
+            pub_bind=_env_bool("COMMAND_ZMQ_PUB_BIND", True),
+            timeout_ms=_env_int("COMMAND_TIMEOUT_MS", 3000),
+            ack_wait_s=float(_env_str("COMMAND_ACK_WAIT_S", "5")),
+        ),
         admin=AdminSettings(
             enable=_env_bool("ADMIN_ENABLE", True),
             host=_env_str("ADMIN_HOST", "127.0.0.1") or "127.0.0.1",
@@ -147,15 +168,30 @@ def _load_app_from_env() -> AppSettings:
 
 
 def load_settings() -> Settings:
+    app = _load_app_from_env()
+    # 명령 표는 COMMAND_ENABLE=true 일 때만 읽는다 (꺼져 있으면 파일 오류가 기동을 막지 않게)
+    command_kwargs: dict = {}
+    if app.command.enable:
+        command_path = _env_path("COMMAND_MAP_FILE", "command_map.json")
+        if command_path.is_file():
+            command_kwargs = {
+                "command_map_file": command_path,
+                "commands": _load_command_map(command_path),
+            }
+        else:
+            logging.getLogger("config").error(
+                "COMMAND_MAP_FILE 이 없습니다: %s (명령 브리지를 쓰지 않습니다)", command_path
+            )
     path = _tag_map_path()
     if not path.is_file():
-        return Settings(app=_load_app_from_env())
+        return Settings(app=app, **command_kwargs)
     tag_map = _load_tag_map(path)
     return Settings(
-        app=_load_app_from_env(),
+        app=app,
         tag_map_file=path,
         tags=tag_map.tags,
         collectors=tag_map.collectors,
+        **command_kwargs,
     )
 
 
